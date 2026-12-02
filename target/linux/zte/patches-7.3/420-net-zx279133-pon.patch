@@ -5,7 +5,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 
 --- /dev/null
 +++ b/include/uapi/linux/zte_pon.h
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,294 @@
 +/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 +#ifndef _UAPI_LINUX_ZTE_PON_H
 +#define _UAPI_LINUX_ZTE_PON_H
@@ -18,7 +18,13 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +#define ZTE_PON_DEV_PATH		"/dev/zte-pon"
 +
 +#define ZTE_PON_MAX_FLOWS		32U
-+#define ZTE_PON_OMCI_CAP_RING_SIZE	32U
++/*
++ * OMCI capture history length. The ioctl payload is a single struct, and
++ * _IOC_SIZEBITS only encodes 14 bits (16383), so this cannot exceed
++ * (16383 - 8) / 80 = 204 entries without overflowing the request number.
++ * 192 leaves room for the u32 header fields.
++ */
++#define ZTE_PON_OMCI_CAP_RING_SIZE	192U
 +#define ZTE_PON_OMCI_MAX_PDU		1980U
 +
 +#define ZTE_PON_VLAN_UNSPEC		0xffffU
