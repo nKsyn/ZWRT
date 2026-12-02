@@ -1595,6 +1595,8 @@ bool zte_read_bosa_ddm_raw(int bus_override, uint8_t a2_60[10], int *bus_out)
 const char *zte_enh_mode_to_str(enum zte_enh_row_mode mode)
 {
 	switch (mode) {
+	case ZTE_ENH_ROW_AES_CMAC_128:
+		return "aes-cmac-128";
 	case ZTE_ENH_ROW_ITU_HMAC_SHA256:
 		return "itu-hmac-sha256";
 	case ZTE_ENH_ROW_ITU16:
@@ -1615,19 +1617,29 @@ static bool is_enh_mode_token(const char *val)
 	       !strcasecmp(val, "itu") || !strcasecmp(val, "itu16") ||
 	       !strcasecmp(val, "itu-cmac") || !strcasecmp(val, "itu_cmac") ||
 	       !strcasecmp(val, "itu-aes-cmac") || !strcasecmp(val, "zte17") ||
+	       !strcasecmp(val, "aes-cmac-128") || !strcasecmp(val, "aes_cmac_128") ||
+	       !strcasecmp(val, "aes-cmac") || !strcasecmp(val, "cmac") ||
+	       !strcasecmp(val, "cmac128") || !strcasecmp(val, "ponwrt") ||
 	       !strcasecmp(val, "itu-hmac-sha256") ||
 	       !strcasecmp(val, "itu_hmac_sha256") ||
 	       !strcasecmp(val, "hmac-sha256") ||
 	       !strcasecmp(val, "hmac_sha256") || !strcasecmp(val, "hmac") ||
 	       !strcasecmp(val, "sha256") || !strcmp(val, "0") ||
-	       !strcmp(val, "1") || !strcmp(val, "2") || !strcmp(val, "3");
+	       !strcmp(val, "1") || !strcmp(val, "2") || !strcmp(val, "3") ||
+	       !strcmp(val, "4");
 }
 
 static void parse_enh_mode_opt(struct zte_uci_cfg *cfg, const char *val)
 {
 	if (!val || !*val)
 		return;
-	if (!strcasecmp(val, "auto") || !strcmp(val, "2"))
+	if (!strcasecmp(val, "aes-cmac-128") ||
+	    !strcasecmp(val, "aes_cmac_128") ||
+	    !strcasecmp(val, "aes-cmac") || !strcasecmp(val, "cmac") ||
+	    !strcasecmp(val, "cmac128") || !strcasecmp(val, "ponwrt") ||
+	    !strcmp(val, "4"))
+		cfg->enh_row_mode = ZTE_ENH_ROW_AES_CMAC_128;
+	else if (!strcasecmp(val, "auto") || !strcmp(val, "2"))
 		cfg->enh_row_mode = ZTE_ENH_ROW_AUTO;
 	else if (!strcasecmp(val, "itu-hmac-sha256") ||
 		 !strcasecmp(val, "itu_hmac_sha256") ||
@@ -1648,7 +1660,11 @@ static void parse_enh_psk_opt(struct zte_uci_cfg *cfg, const char *val)
 {
 	if (!val || !*val)
 		return;
-	if (!strcasecmp(val, "zero") || !strcasecmp(val, "zeros")) {
+	if (!strcasecmp(val, "standard") || !strcasecmp(val, "ponwrt") ||
+	    !strcasecmp(val, "itu") || !strcasecmp(val, "fixed")) {
+		cfg->enh_psk_src = ZTE_PSK_STANDARD;
+		cfg->enh_psk_invalid = false;
+	} else if (!strcasecmp(val, "zero") || !strcasecmp(val, "zeros")) {
 		cfg->enh_psk_src = ZTE_PSK_ZERO;
 		cfg->enh_psk_invalid = false;
 	} else if (!strcasecmp(val, "sn_sn") || !strcasecmp(val, "sn") ||
@@ -1754,6 +1770,15 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 			parse_enh_psk_opt(cfg, val);
 	} else if ((!strcmp(key, "enh_sec_psk") || !strcmp(key, "enh_custom_psk")) && *val) {
 		parse_enh_psk_opt(cfg, val);
+	} else if (!strcmp(key, "enh_sec_rows") && *val) {
+		if (!strcasecmp(val, "auto")) {
+			cfg->enh_sec_rows = 0U;
+		} else {
+			unsigned long rows = strtoul(val, NULL, 10);
+
+			if (rows >= 1UL && rows <= 8UL)
+				cfg->enh_sec_rows = (uint8_t)rows;
+		}
 	} else if ((!strcmp(key, "oam_operator") || !strcmp(key, "operator") ||
 		    !strcmp(key, "profile") || !strcmp(key, "oam_profile")) && *val) {
 		snprintf(cfg->oam_profile, sizeof(cfg->oam_profile), "%s", val);
@@ -1905,7 +1930,13 @@ int zte_load_uci_cfg(const char *pon_cfg_path, const char *legacy_zte_cfg_path,
 	out->i2c_bus = -1;
 	out->enh_sec_enable = true;
 	out->enh_row_mode = ZTE_ENH_ROW_AUTO;
-	out->enh_psk_src = ZTE_PSK_SN_SN;
+	out->enh_psk_src = ZTE_PSK_STANDARD;
+	/*
+	 * Answer one ONU challenge row per OLT challenge row (0 = auto).
+	 * The HWTC MA5800 here rejects a shorter table outright, while the
+	 * ponwrt reference answers with exactly one row, so keep it a knob.
+	 */
+	out->enh_sec_rows = 0U;
 	out->ctc_oui[0] = 0x11;
 	out->ctc_oui[1] = 0x11;
 	out->ctc_oui[2] = 0x11;

@@ -240,6 +240,7 @@ enum zte_enh_row_mode {
 	ZTE_ENH_ROW_ITU16		= 1, /* 16B OLT row + AES-CMAC-128 (ZTE 17B auto-fallback) */
 	ZTE_ENH_ROW_AUTO		= 2, /* Auto by OLT vendor + ME 332 Attr 1 crypto caps */
 	ZTE_ENH_ROW_ITU_HMAC_SHA256	= 3, /* ITU-T G.988 16B + HMAC-SHA-256 (Huawei MA5800) */
+	ZTE_ENH_ROW_AES_CMAC_128	= 4, /* Fixed 16B row + AES-CMAC-128, no vendor guess (ponwrt compatible) */
 };
 
 const char *zte_enh_mode_to_str(enum zte_enh_row_mode mode);
@@ -253,6 +254,7 @@ enum zte_enh_psk_src {
 	ZTE_PSK_SN_SN		= 0, /* SN[0..7] || SN[0..7] */
 	ZTE_PSK_ZERO		= 1, /* 16 zero bytes */
 	ZTE_PSK_CUSTOM		= 2, /* 16-byte custom hex PSK */
+	ZTE_PSK_STANDARD	= 3, /* 01 02 ... 0f 00, fixed PSK used by ponwrt / ITU reference */
 };
 
 /* Unified UCI configuration (/etc/config/pon + legacy fallback) */
@@ -290,6 +292,8 @@ struct zte_uci_cfg {
 	enum zte_enh_psk_src enh_psk_src;
 	uint8_t enh_custom_psk[16];
 	bool enh_psk_invalid;
+	/* ONU challenge rows in ME 332 attr 5; 0 = one per OLT challenge row. */
+	uint8_t enh_sec_rows;
 	char oam_profile[16];
 	uint8_t ctc_oui[3];
 	uint8_t ge_ports;

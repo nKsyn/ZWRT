@@ -844,9 +844,17 @@ static int fill_random_bytes(uint8_t *buf, size_t len)
 	return 0;
 }
 
+/* Fixed PSK used by the ITU reference / ponwrt implementation. */
+static const uint8_t g_standard_psk[16] = {
+	0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+	0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x00,
+};
+
 static void derive_active_psk(const struct zte_uci_cfg *cfg, uint8_t psk[16])
 {
-	if (cfg->enh_psk_src == ZTE_PSK_ZERO) {
+	if (cfg->enh_psk_src == ZTE_PSK_STANDARD) {
+		memcpy(psk, g_standard_psk, 16);
+	} else if (cfg->enh_psk_src == ZTE_PSK_ZERO) {
 		memset(psk, 0, 16);
 	} else if (cfg->enh_psk_src == ZTE_PSK_CUSTOM) {
 		memcpy(psk, cfg->enh_custom_psk, 16);
@@ -981,6 +989,12 @@ static bool me332_compute_msk_and_name(const uint8_t psk[16],
 	/*
 	 * ITU-T G.988 §9.13.11 & OEM gpon_omci (0x3e5a0):
 	 * MasterSessionKeyName = PRF(PSK, ONU_chal || OLT_chal || 0x31415926...)[0..15]
+	 *
+	 * Note the ONU challenges come first here while the MSK above starts with
+	 * the OLT ones. That asymmetry is deliberate: it is what the OEM stack
+	 * does, and what the rtl9617c reference does (security.rs passes
+	 * onu_first = true for the name and false for the MSK; the ponwrt source
+	 * it was forked from has both starting with the OLT rows).
 	 */
 	off = 0;
 	for (i = 0; i < onu_tbl->row_count; i++) {
@@ -1046,6 +1060,12 @@ static void me332_resolve_mode_and_crypto(const struct zte_pond_ctx *ctx,
 {
 	uint8_t cap = me332_olt_crypto_caps(esc);
 
+	/* Fixed mode: no vendor/capability guessing, matches ponwrt behaviour. */
+	if (ctx->cfg.enh_row_mode == ZTE_ENH_ROW_AES_CMAC_128) {
+		*out_mode = ZTE_ENH_ROW_AES_CMAC_128;
+		*out_crypto = ZTE_ESC_CRYPTO_AES_CMAC_128;
+		return;
+	}
 	if (ctx->cfg.enh_row_mode == ZTE_ENH_ROW_ITU_HMAC_SHA256) {
 		*out_mode = ZTE_ENH_ROW_ITU_HMAC_SHA256;
 		*out_crypto = ZTE_ESC_CRYPTO_HMAC_SHA256;
@@ -1063,21 +1083,29 @@ static void me332_resolve_mode_and_crypto(const struct zte_pond_ctx *ctx,
 	}
 
 	/*
-	 * AUTO negotiation:
-	 *  - Huawei MA5800 (HWTC) advertising HMAC-SHA-256 (0x02), or any OLT
-	 *    advertising HMAC-SHA-256 without AES-CMAC-128 -> ITU-HMAC-SHA256
+	 * AUTO negotiation.  The crypto suite is what the OLT advertises in
+	 * attribute 1; the row format is a vendor convention:
 	 *  - ZTE OLT (ZTEG) -> 17B row prefix + AES-CMAC-128
-	 *  - Standard ITU-T OLT -> 16B row + AES-CMAC-128
+	 *  - an OLT advertising AES-CMAC-128 -> 16B row + AES-CMAC-128, even
+	 *    when it advertises HMAC-SHA-256 as well.  Picking HMAC just because
+	 *    the vendor is Huawei is what made an MA5800 deactivate this ONU:
+	 *    it offered AES-CMAC-128 only and read attribute 4 back as 2.
+	 *  - only HMAC-SHA-256 advertised -> ITU-HMAC-SHA256
+	 *  - nothing advertised -> standard ITU-T 16B + AES-CMAC-128
 	 */
-	if ((cap & 0x02U) != 0U &&
-	    ((cap & 0x01U) == 0U || strncasecmp(ctx->olt_vendor_id, "HWTC", 4) == 0)) {
-		*out_mode = ZTE_ENH_ROW_ITU_HMAC_SHA256;
-		*out_crypto = ZTE_ESC_CRYPTO_HMAC_SHA256;
-		return;
-	}
 	if (strncasecmp(ctx->olt_vendor_id, "ZTEG", 4) == 0) {
 		*out_mode = ZTE_ENH_ROW_ZTE17;
 		*out_crypto = ZTE_ESC_CRYPTO_AES_CMAC_128;
+		return;
+	}
+	if ((cap & 0x01U) != 0U) {
+		*out_mode = ZTE_ENH_ROW_ITU16;
+		*out_crypto = ZTE_ESC_CRYPTO_AES_CMAC_128;
+		return;
+	}
+	if ((cap & 0x02U) != 0U) {
+		*out_mode = ZTE_ENH_ROW_ITU_HMAC_SHA256;
+		*out_crypto = ZTE_ESC_CRYPTO_HMAC_SHA256;
 		return;
 	}
 	*out_mode = ZTE_ENH_ROW_ITU16;
@@ -1092,7 +1120,7 @@ static bool me332_run_step1(struct zte_pond_ctx *ctx, struct zte_omci_me *esc)
 	struct zte_omci_table *olt_res = ensure_attr_table(ctx, &esc->attrs[7]);
 	uint8_t psk[16], zero8[8] = { 0 }, auth_res[32], avc_len_be[4];
 	uint8_t state_val, key1;
-	size_t i, n, res_len = 16U;
+	size_t i, n, onu_rows, res_len = 16U;
 	bool ok;
 
 	if (!olt_tbl || !onu_tbl || !res_tbl || olt_tbl->row_count == 0U) {
@@ -1118,16 +1146,25 @@ static bool me332_run_step1(struct zte_pond_ctx *ctx, struct zte_omci_me *esc)
 	}
 
 	onu_tbl->row_count = 0;
-	for (i = 0; i < n; i++) {
+	/*
+	 * The OLT may offer more challenge rows than the ONU has to answer.
+	 * enh_sec_rows fixes the number of ONU challenge rows; 0 keeps the
+	 * historical "one row per OLT row" behaviour.  The OLT authenticates
+	 * against the challenges we report, so the count only changes the
+	 * CMAC input length.
+	 */
+	onu_rows = n;
+	if (ctx->cfg.enh_sec_rows && ctx->cfg.enh_sec_rows < n)
+		onu_rows = ctx->cfg.enh_sec_rows;
+	for (i = 0; i < onu_rows; i++) {
 		uint8_t rnd[16], onu_chal[16];
 		size_t b;
 
 		if (fill_random_bytes(rnd, sizeof(rnd)) != 0)
 			return false;
 		for (b = 0; b < 16U; b++) {
-			uint8_t sum = (uint8_t)(olt_tbl->rows[i].data[1U + b] + rnd[b]);
-
-			onu_chal[b] = (sum == 0U) ? 1U : sum;
+			/* ITU reference wraps modulo 256 and allows a zero byte. */
+			onu_chal[b] = (uint8_t)(olt_tbl->rows[i].data[1U + b] + rnd[b]);
 		}
 		zte_secure_zero(rnd, sizeof(rnd));
 		key1 = (uint8_t)(i + 1U);
@@ -1160,7 +1197,7 @@ static bool me332_run_step1(struct zte_pond_ctx *ctx, struct zte_omci_me *esc)
 	set_u8(esc, 9, state_val);
 	ctx->esc_auth_state = state_val;
 
-	put_be32(avc_len_be, (uint32_t)(n * 16U));
+	put_be32(avc_len_be, (uint32_t)(onu_rows * 16U));
 	mib_queue_avc(ctx, 332, 0, attr_bit(5), avc_len_be, 4U);
 	put_be32(avc_len_be, (uint32_t)res_len);
 	mib_queue_avc(ctx, 332, 0, attr_bit(6), avc_len_be, 4U);
@@ -1168,13 +1205,14 @@ static bool me332_run_step1(struct zte_pond_ctx *ctx, struct zte_omci_me *esc)
 	if (ctx->esc_active_crypto == ZTE_ESC_CRYPTO_HMAC_SHA256)
 		zte_pond_log_event(ctx, "me332",
 				   "Step1 challenge response ready(ITU-HMAC) (%u row(s), olt=%s)",
-				   (unsigned int)n,
+				   (unsigned int)onu_rows,
 				   ctx->olt_vendor_id[0] ? ctx->olt_vendor_id : "unknown");
 	else
 		zte_pond_log_event(ctx, "me332",
 				   "Step 1 challenge response ready (%u row(s), mode=%s, olt=%s)",
-				   (unsigned int)n,
-				   ctx->esc_active_mode == ZTE_ENH_ROW_ITU16 ? "itu16" : "zte17",
+				   (unsigned int)onu_rows,
+				   (ctx->esc_active_mode == ZTE_ENH_ROW_AES_CMAC_128) ? "aes-cmac-128" :
+				   (ctx->esc_active_mode == ZTE_ENH_ROW_ITU16) ? "itu16" : "zte17",
 				   ctx->olt_vendor_id[0] ? ctx->olt_vendor_id : "unknown");
 	return true;
 }
@@ -2191,11 +2229,23 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 			if (a->is_table || (class_id == 332 && (idx == 2U || idx == 7U || idx == 11U))) {
 				apply_table_row_write(ctx, e, idx, v);
 			} else {
+				/* Step 1/2 are edge-triggered: only a 0->1 write
+				 * starts authentication. Like the ponwrt reference,
+				 * a value above 1 is ignored instead of stored. */
+				bool step = (class_id == 332 &&
+					     (idx == 3U || idx == 8U));
+
+				if (step && (a->len < 1U || v[0] > 1U))
+					continue;
+
+				if (step && a->val[0] == 0U && v[0] == 1U) {
+					if (idx == 3U)
+						run_esc_s1 = true;
+					else
+						run_esc_s2 = true;
+				}
+
 				memcpy(a->val, v, a->len);
-				if (class_id == 332 && idx == 3U && v[0] == 1U)
-					run_esc_s1 = true;
-				if (class_id == 332 && idx == 8U && v[0] == 1U)
-					run_esc_s2 = true;
 				if (class_id == 131) {
 					if (idx == 1U)
 						copy_trimmed_ascii(v, 4U, ctx->olt_vendor_id,

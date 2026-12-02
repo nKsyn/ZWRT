@@ -1223,6 +1223,7 @@ void zte_pond_format_status_json(const struct zte_pond_ctx *ctx,
 	sb_put_json_str(sb, ctx->backend_state[0] ? ctx->backend_state : "idle");
 	sb_appendf(sb, ",\"channel_available\":%s", ctx->channel_available ? "true" : "false");
 	sb_appendf(sb, ",\"omcc_version\":%u", (unsigned int)ctx->cfg.omcc_ver);
+	sb_appendf(sb, ",\"enh_sec_rows\":%u", (unsigned int)ctx->cfg.enh_sec_rows);
 	sb_puts(sb, ",\"oam_profile\":");
 	sb_put_json_str(sb, ctx->cfg.oam_profile);
 	sb_appendf(sb, ",\"oam_discovery_complete\":%s",
