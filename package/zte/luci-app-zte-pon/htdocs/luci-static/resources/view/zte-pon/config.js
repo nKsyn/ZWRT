@@ -1,9 +1,17 @@
 'use strict';
 'require view';
 'require form';
+'require rpc';
 'require uci';
 'require ui';
 'require zte-pon.api as api';
+
+var callUciCommit = rpc.declare({
+	object: 'uci',
+	method: 'commit',
+	params: [ 'config' ],
+	reject: true
+});
 
 function validSn(section_id, value) {
 	if (!value)
@@ -59,11 +67,12 @@ function validPsk(section_id, value) {
 	if (!s)
 		return true;
 	var lc = s.toLowerCase();
-	if (lc === 'sn_sn' || lc === 'auto' || lc === 'zero' || lc === 'zeros')
+	if (lc === 'standard' || lc === 'ponwrt' || lc === 'itu' || lc === 'fixed' ||
+	    lc === 'sn_sn' || lc === 'sn' || lc === 'auto' || lc === 'zero' || lc === 'zeros')
 		return true;
 	if (/^[0-9A-Fa-f]{32}$/.test(s))
 		return true;
-	return _('Enter "sn_sn", "zero", or a 32-character hex key.');
+	return _('Enter "standard", "sn_sn", "zero", or a 32-character hex key.');
 }
 
 function validOmcc(section_id, value) {
@@ -354,18 +363,21 @@ return view.extend({
 		o.rmempty = true;
 
 		o = s.taboption('advanced', form.ListValue, 'enh_sec_mode', _('Enhanced Security Handshake Mode'),
-			_('Auto negotiates ITU-T G.988 AES-CMAC-128 (16-byte), Huawei MA5800 HMAC-SHA-256, and 17-byte ZTE OLT formats.'));
-		o.value('auto', _('Auto (Recommended)'));
+			_('"aes-cmac-128" fixes 16-byte rows + AES-CMAC-128 with no vendor guessing (matches ponwrt). Auto negotiates ITU-T G.988 AES-CMAC-128, Huawei MA5800 HMAC-SHA-256, and 17-byte ZTE OLT formats.'));
+		o.value('aes-cmac-128', _('AES-CMAC-128 (fixed 16-byte, no negotiation)'));
+		o.value('auto', _('Auto (recommended)'));
 		o.value('itu-hmac-sha256', _('ITU-HMAC-SHA256 (Huawei MA5800 Compatible)'));
-		o.value('itu', _('Standard ITU-T G.988 (16-byte)'));
+		o.value('itu', _('ITU-T G.988 (16-byte)'));
 		o.value('zte', _('ZTE OLT Compatibility (17-byte)'));
 		o.default = 'auto';
 		o.rmempty = true;
 
 		o = s.taboption('advanced', form.Value, 'enh_sec_psk', _('Enhanced Security PSK'),
-			_('Pre-shared key source: "sn_sn" (default), "zero", or 32-char hex string.'));
-		o.password = true;
-		o.placeholder = 'sn_sn';
+			_('Pick a preset from the dropdown or type a custom 32-character hex key. "standard" is the fixed 01..0f00 PSK used by ponwrt.'));
+		o.value('standard', _('standard — fixed 01..0f00 (ponwrt, recommended)'));
+		o.value('sn_sn', _('sn_sn — serial number repeated twice'));
+		o.value('zero', _('zero — 16 zero bytes'));
+		o.placeholder = 'standard';
 		o.validate = validPsk;
 		o.rmempty = true;
 
@@ -397,7 +409,15 @@ return view.extend({
 
 	handleSaveApply: function(ev, mode) {
 		return this.handleSave(ev).then(function() {
-			return uci.apply();
+			/* Only call uci.apply() when there is a pending delta for 'pon'.
+			 * rpcd rejects a zero-delta apply with ubus NO_DATA (code 5),
+			 * which surfaces as "无已接收数据". Commit directly to the
+			 * per-session rpcd delta instead, then let zte-pon-mgr apply. */
+			return uci.changes().then(function(changes) {
+				if (!changes || !Array.isArray(changes.pon) || !changes.pon.length)
+					return null;
+				return callUciCommit('pon');
+			});
 		}).then(function() {
 			return ui.changes.init();
 		}).then(function() {
